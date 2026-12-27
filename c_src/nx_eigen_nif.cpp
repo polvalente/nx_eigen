@@ -202,12 +202,30 @@ fine::ResourcePtr<EigenTensor> from_binary_nif(ErlNifEnv *env,
 }
 FINE_NIF(from_binary_nif, 0);
 
+// A plain float to integer cast is undefined for NaN and out of range values,
+// and x86 and ARM differ. As in Nx.BinaryBackend, infinities saturate and finite
+// values are truncated and keep their low bits.
+template <typename Int> Int float_to_int(double x) {
+  if (std::isnan(x))
+    return 0;
+  if (std::isinf(x))
+    return x > 0 ? std::numeric_limits<Int>::max()
+                 : std::numeric_limits<Int>::min();
+  const double low = std::fmod(std::trunc(x), 18446744073709551616.0);
+  const uint64_t bits = static_cast<uint64_t>(std::abs(low));
+  return static_cast<Int>(low < 0 ? 0 - bits : bits);
+}
+
 template <typename NewScalar, typename Arr>
 void cast_and_assign(FlatArray<NewScalar> &res, const Arr &src) {
   using OldScalar = typename Arr::Scalar;
   if constexpr (Eigen::NumTraits<OldScalar>::IsComplex &&
                 !Eigen::NumTraits<NewScalar>::IsComplex) {
-    res = src.real().template cast<NewScalar>();
+    cast_and_assign<NewScalar>(res, src.real().eval());
+  } else if constexpr (std::is_floating_point_v<OldScalar> &&
+                       std::is_integral_v<NewScalar>) {
+    res = src.unaryExpr(
+        [](OldScalar x) { return float_to_int<NewScalar>(x); });
   } else {
     res = src.template cast<NewScalar>();
   }
@@ -536,11 +554,22 @@ template <typename T> FlatArray<uint8_t> safe_le(const T &a, const T &b) {
   }                                                                            \
   FINE_NIF(name, 0)
 
+// Eigen's vectorized float pow is less accurate than libm on x86.
+template <typename T>
+FlatArray<typename T::Scalar> nx_pow(const T &base, const T &exponent) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return base.binaryExpr(exponent,
+                           [](Scalar x, Scalar y) { return std::pow(x, y); });
+  else
+    return base.pow(exponent);
+}
+
 NX_EIGEN_BINARY_OP(add_nif, l_mat + r_mat);
 NX_EIGEN_BINARY_OP(subtract_nif, l_mat - r_mat);
 NX_EIGEN_BINARY_OP(multiply_nif, l_mat *r_mat);
 NX_EIGEN_BINARY_OP(divide_nif, l_mat / r_mat);
-NX_EIGEN_BINARY_OP(pow_nif, l_mat.pow(r_mat));
+NX_EIGEN_BINARY_OP(pow_nif, nx_pow(l_mat, r_mat));
 
 NX_EIGEN_BINARY_REAL_OP(min_nif, safe_min(l_mat, r_mat));
 NX_EIGEN_BINARY_REAL_OP(max_nif, safe_max(l_mat, r_mat));
@@ -716,6 +745,15 @@ template <typename T> FlatArray<typename T::Scalar> nx_log1p(const T &mat) {
     return (mat + Scalar(1)).log();
 }
 
+// Eigen's vectorized sqrt on x86 is approximate and gives NaN for infinity.
+template <typename T> FlatArray<typename T::Scalar> nx_sqrt(const T &mat) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return mat.unaryExpr([](Scalar x) { return std::sqrt(x); });
+  else
+    return mat.sqrt();
+}
+
 // Eigen's rsqrt gives NaN for infinity and drops the sign of -0.
 template <typename T> FlatArray<typename T::Scalar> nx_rsqrt(const T &mat) {
   using Scalar = typename T::Scalar;
@@ -764,7 +802,7 @@ abs_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
 }
 FINE_NIF(abs_nif, 0);
 
-NX_EIGEN_UNARY_OP(sqrt_nif, mat.sqrt());
+NX_EIGEN_UNARY_OP(sqrt_nif, nx_sqrt(mat));
 NX_EIGEN_UNARY_OP(sigmoid_nif, (1.0 + (-mat).exp()).inverse());
 
 NX_EIGEN_UNARY_OP(asinh_nif, mat.unaryExpr([](auto x) { return std::asinh(x); }));
