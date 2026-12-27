@@ -684,7 +684,49 @@ logical_xor_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> left,
 FINE_NIF(logical_xor_nif, 0);
 
 // Unary ops
-NX_EIGEN_UNARY_OP(exp_nif, mat.exp());
+// Eigen's exp clamps its argument, so large negative inputs give a small
+// non-zero value where the result is zero. Those elements go through libm.
+template <typename T> FlatArray<typename T::Scalar> nx_exp(const T &mat) {
+  using Scalar = typename T::Scalar;
+  FlatArray<Scalar> res = mat.exp();
+  if constexpr (std::is_floating_point_v<Scalar>) {
+    const Scalar threshold = std::log(std::numeric_limits<Scalar>::min());
+    for (Eigen::Index i = 0; i < mat.size(); ++i) {
+      if (mat[i] < threshold)
+        res[i] = std::exp(mat[i]);
+    }
+  }
+  return res;
+}
+
+// Complex inputs keep the naive formula.
+template <typename T> FlatArray<typename T::Scalar> nx_expm1(const T &mat) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return mat.unaryExpr([](Scalar x) { return std::expm1(x); });
+  else
+    return mat.exp() - Scalar(1);
+}
+
+template <typename T> FlatArray<typename T::Scalar> nx_log1p(const T &mat) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return mat.unaryExpr([](Scalar x) { return std::log1p(x); });
+  else
+    return (mat + Scalar(1)).log();
+}
+
+// Eigen's rsqrt gives NaN for infinity and drops the sign of -0.
+template <typename T> FlatArray<typename T::Scalar> nx_rsqrt(const T &mat) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return mat.unaryExpr(
+        [](Scalar x) { return Scalar(1) / std::sqrt(x); });
+  else
+    return mat.rsqrt();
+}
+
+NX_EIGEN_UNARY_OP(exp_nif, nx_exp(mat));
 NX_EIGEN_UNARY_OP(log_nif, mat.log());
 NX_EIGEN_UNARY_OP(sin_nif, mat.sin());
 NX_EIGEN_UNARY_OP(cos_nif, mat.cos());
@@ -725,9 +767,9 @@ FINE_NIF(abs_nif, 0);
 NX_EIGEN_UNARY_OP(sqrt_nif, mat.sqrt());
 NX_EIGEN_UNARY_OP(sigmoid_nif, (1.0 + (-mat).exp()).inverse());
 
-NX_EIGEN_UNARY_REAL_OP(asinh_nif, mat.asinh());
-NX_EIGEN_UNARY_REAL_OP(acosh_nif, mat.acosh());
-NX_EIGEN_UNARY_REAL_OP(atanh_nif, mat.atanh());
+NX_EIGEN_UNARY_OP(asinh_nif, mat.unaryExpr([](auto x) { return std::asinh(x); }));
+NX_EIGEN_UNARY_OP(acosh_nif, mat.unaryExpr([](auto x) { return std::acosh(x); }));
+NX_EIGEN_UNARY_OP(atanh_nif, mat.unaryExpr([](auto x) { return std::atanh(x); }));
 NX_EIGEN_UNARY_REAL_OP(ceil_nif, safe_ceil(mat));
 NX_EIGEN_UNARY_REAL_OP(floor_nif, safe_floor(mat));
 NX_EIGEN_UNARY_REAL_OP(round_nif, safe_round(mat));
@@ -771,7 +813,11 @@ cbrt_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
                       Eigen::NumTraits<Scalar>::IsComplex) {
           res_mat.resize(mat.size());
           for (size_t i = 0; i < mat.size(); ++i) {
-            res_mat[i] = std::pow(mat[i], Scalar(1.0 / 3.0));
+            // std::cbrt keeps the real root of a negative number.
+            if constexpr (std::is_floating_point_v<Scalar>)
+              res_mat[i] = std::cbrt(mat[i]);
+            else
+              res_mat[i] = std::pow(mat[i], Scalar(1.0 / 3.0));
           }
         } else {
           throw std::runtime_error("cbrt not supported for integer types");
@@ -782,13 +828,9 @@ cbrt_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
 }
 FINE_NIF(cbrt_nif, 0);
 
-NX_EIGEN_UNARY_OP(
-    expm1_nif,
-    mat.exp() - static_cast<typename std::decay_t<decltype(mat)>::Scalar>(1));
-NX_EIGEN_UNARY_OP(
-    log1p_nif,
-    (mat + static_cast<typename std::decay_t<decltype(mat)>::Scalar>(1)).log());
-NX_EIGEN_UNARY_OP(rsqrt_nif, mat.rsqrt());
+NX_EIGEN_UNARY_OP(expm1_nif, nx_expm1(mat));
+NX_EIGEN_UNARY_OP(log1p_nif, nx_log1p(mat));
+NX_EIGEN_UNARY_OP(rsqrt_nif, nx_rsqrt(mat));
 
 // erf and erfc using std library functions
 static fine::ResourcePtr<EigenTensor>
@@ -1752,31 +1794,35 @@ stack_nif(ErlNifEnv *env, std::vector<fine::ResourcePtr<EigenTensor>> tensors,
 }
 FINE_NIF(stack_nif, 0);
 
-// Erf inverse - approximation for real types
+// Winitzki's approximation, refined with Halley steps on erf(x) = y. Near
+// |y| = 1 the residual is taken from erfc, which keeps its precision there.
+static double erf_inv_double(double y) {
+  if (std::isnan(y) || y < -1.0 || y > 1.0)
+    return std::numeric_limits<double>::quiet_NaN();
+  if (y == 0.0)
+    return y;
+  const double a = std::abs(y);
+  if (a == 1.0)
+    return std::copysign(std::numeric_limits<double>::infinity(), y);
+
+  const double k = 0.147;
+  const double ln_term = std::log1p(-a * a);
+  const double first = 2.0 / (M_PI * k) + ln_term / 2.0;
+  double x = std::sqrt(std::sqrt(first * first - ln_term / k) - first);
+
+  for (int i = 0; i < 4; ++i) {
+    const double residual =
+        a > 0.5 ? (1.0 - a) - std::erfc(x) : std::erf(x) - a;
+    const double step = residual / (M_2_SQRTPI * std::exp(-x * x));
+    x -= step / (1.0 + x * step);
+  }
+  return std::copysign(x, y);
+}
+
 static fine::ResourcePtr<EigenTensor>
 erf_inv_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
   auto result = fine::make_resource<EigenTensor>();
   result->shape = tensor->shape;
-
-  // Using approximation from
-  // https://en.wikipedia.org/wiki/Error_function#Numerical_approximations
-  auto erf_inv_approx = [](double x) -> double {
-    if (x < -1.0 || x > 1.0)
-      return NAN;
-    if (x == 0.0)
-      return 0.0;
-    if (x == 1.0)
-      return INFINITY;
-    if (x == -1.0)
-      return -INFINITY;
-
-    double a = 0.147;
-    double ln_term = std::log(1.0 - x * x);
-    double first = 2.0 / (M_PI * a) + ln_term / 2.0;
-    double second = ln_term / a;
-    double result = std::sqrt(std::sqrt(first * first - second) - first);
-    return (x < 0) ? -result : result;
-  };
 
   std::visit(
       [&](auto &mat) {
@@ -1787,7 +1833,7 @@ erf_inv_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
           res_mat.resize(mat.size());
           for (size_t i = 0; i < mat.size(); ++i) {
             res_mat[i] = static_cast<Scalar>(
-                erf_inv_approx(static_cast<double>(mat[i])));
+                erf_inv_double(static_cast<double>(mat[i])));
           }
         } else {
           throw std::runtime_error(
