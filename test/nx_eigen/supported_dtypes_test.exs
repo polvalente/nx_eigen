@@ -5,67 +5,78 @@ defmodule NxEigen.SupportedDtypesTest do
 
   import Nx.Testing
 
+  defp assert_type_and_shape(tensor, type, shape) do
+    assert Nx.type(tensor) == type
+    assert Nx.shape(tensor) == shape
+    tensor
+  end
+
   setup do
     Nx.default_backend(NxEigen.Backend)
     :ok
   end
 
   test "compiled argmax and argmin" do
-    for type <- [:s32, :s64, :s8, :u8, :f32, :f64] do
-      input = Nx.tensor([1, 2, 3], type: type)
+    vectors =
+      for type <- [:s32, :s64, :s8, :u8, :f32, :f64] do
+        {Nx.tensor([1, 2, 3], type: type), 2}
+      end
 
-      assert_equal(Nx.Defn.jit(&Nx.argmax/1).(input), Nx.tensor(2, type: :s32))
-      assert_equal(Nx.Defn.jit(&Nx.argmin/1).(input), Nx.tensor(0, type: :s32))
+    for {input, last} <- vectors ++ [{Nx.tensor([[1, 2, 3], [4, 5, 6]]), 5}],
+        {fun, expected} <- [{&Nx.argmax/1, last}, {&Nx.argmin/1, 0}] do
+      Nx.Defn.jit(fun).(input)
+      |> assert_type_and_shape({:s, 32}, {})
+      |> assert_equal(Nx.tensor(expected))
     end
-
-    matrix = Nx.tensor([[1, 2, 3], [4, 5, 6]])
-
-    assert_equal(Nx.Defn.jit(&Nx.argmax/1).(matrix), Nx.tensor(5, type: :s32))
-    assert_equal(Nx.Defn.jit(&Nx.argmin/1).(matrix), Nx.tensor(0, type: :s32))
   end
 
   test "log2 and log10 match log with a base" do
-    for type <- [f: 64, c: 64], {fun, base} <- [{&Nx.log2/1, 2}, {&Nx.log10/1, 10}] do
-      input = Nx.tensor([base, base ** 2, base ** 3], type: type)
-      result = fun.(input)
+    for type <- [f: 64, c: 64],
+        {fun, base, values} <- [
+          {&Nx.log2/1, 2, [2, 8, 1024]},
+          {&Nx.log10/1, 10, [10, 100, 1000]}
+        ] do
+      input = Nx.tensor(values, type: type)
 
-      assert Nx.type(result) == type
-      assert_all_close(result, Nx.log(input, base), ulps: 2)
+      fun.(input)
+      |> assert_type_and_shape(type, {3})
+      |> assert_all_close(Nx.log(input, base), ulps: 0)
     end
   end
 
   test "pad with a value of a wider type" do
     for type <- [:f32, :f64] do
-      result = Nx.pad(Nx.tensor([1.0, 2.0], type: type), Nx.tensor(0.5, type: :f64), [{1, 0, 0}])
-
-      assert_equal(result, Nx.tensor([0.5, 1.0, 2.0], type: :f64))
+      Nx.pad(Nx.tensor([1.0, 2.0], type: type), Nx.tensor(0.5, type: :f64), [{1, 0, 0}])
+      |> assert_type_and_shape({:f, 64}, {3})
+      |> assert_equal(Nx.tensor([0.5, 1.0, 2.0], type: :f64))
     end
 
     for kind <- [:s, :u], width <- [8, 16, 32, 64] do
-      result = Nx.pad(Nx.tensor([0, 1], type: {kind, width}), 0.5, [{1, 0, 0}])
-
-      assert_equal(result, Nx.tensor([0.5, 0.0, 1.0]))
+      Nx.pad(Nx.tensor([0, 1], type: {kind, width}), 0.5, [{1, 0, 0}])
+      |> assert_type_and_shape({:f, 32}, {3})
+      |> assert_equal(Nx.tensor([0.5, 0.0, 1.0]))
     end
 
-    assert_equal(Nx.pad(Nx.tensor(1), 0.5, []), Nx.tensor(1.0))
+    Nx.pad(Nx.tensor(1), 0.5, [])
+    |> assert_type_and_shape({:f, 32}, {})
+    |> assert_equal(Nx.tensor(1.0))
 
-    assert_equal(
-      Nx.pad(Nx.tensor([[1, 2], [3, 4]]), 0.5, [{1, 0, 0}, {0, 1, 1}]),
-      Nx.tensor([[0.5, 0.5, 0.5, 0.5], [1.0, 0.5, 2.0, 0.5], [3.0, 0.5, 4.0, 0.5]])
-    )
+    Nx.pad(Nx.tensor([[1, 2], [3, 4]]), 0.5, [{1, 0, 0}, {0, 1, 1}])
+    |> assert_type_and_shape({:f, 32}, {3, 4})
+    |> assert_equal(Nx.tensor([[0.5, 0.5, 0.5, 0.5], [1.0, 0.5, 2.0, 0.5], [3.0, 0.5, 4.0, 0.5]]))
 
-    assert_equal(
-      Nx.pad(Nx.tensor([1, 2], type: :u8), -1, [{1, 1, 0}]),
-      Nx.tensor([-1, 1, 2, -1], type: :s16)
-    )
+    Nx.pad(Nx.tensor([1, 2], type: :u8), -1, [{1, 1, 0}])
+    |> assert_type_and_shape({:s, 16}, {4})
+    |> assert_equal(Nx.tensor([-1, 1, 2, -1], type: :s16))
   end
 
   test "indexed_add with every supported index type" do
     for kind <- [:u, :s], width <- [8, 16, 32, 64] do
       indices = Nx.tensor([[0, 0], [0, 1], [1, 0], [1, 1]], type: {kind, width})
-      result = Nx.indexed_add(Nx.broadcast(0, {2, 2}), indices, Nx.tensor([1, 2, 3, 4]))
 
-      assert_equal(result, Nx.tensor([[1, 2], [3, 4]]))
+      Nx.indexed_add(Nx.broadcast(0, {2, 2}), indices, Nx.tensor([1, 2, 3, 4]))
+      |> assert_type_and_shape({:s, 32}, {2, 2})
+      |> assert_equal(Nx.tensor([[1, 2], [3, 4]]))
     end
   end
 
@@ -85,24 +96,21 @@ defmodule NxEigen.SupportedDtypesTest do
 
   test "invert keeps the input type" do
     for type <- [:f32, :f64] do
-      result = Nx.LinAlg.invert(Nx.tensor([[2, 0], [0, 4]], type: type))
+      expected = Nx.tensor([[0.5, 0], [0, 0.25]], type: type)
 
-      assert_equal(result, Nx.tensor([[0.5, 0], [0, 0.25]], type: type))
+      Nx.LinAlg.invert(Nx.tensor([[2, 0], [0, 4]], type: type))
+      |> assert_type_and_shape(Nx.type(expected), {2, 2})
+      |> assert_equal(expected)
     end
   end
 
   test "compiled concatenate of mixed types" do
     t1 = Nx.iota({2, 2, 2}, type: :f32)
     t2 = Nx.iota({1, 2, 2}, type: :u8)
-    result = Nx.Defn.jit(fn a, b -> Nx.concatenate([a, b], axis: 0) end).(t1, t2)
 
-    assert_equal(
-      result,
-      Nx.tensor(
-        [[[0, 1], [2, 3]], [[4, 5], [6, 7]], [[0, 1], [2, 3]]],
-        type: :f32
-      )
-    )
+    Nx.Defn.jit(fn a, b -> Nx.concatenate([a, b], axis: 0) end).(t1, t2)
+    |> assert_type_and_shape({:f, 32}, {3, 2, 2})
+    |> assert_equal(Nx.tensor([[[0, 1], [2, 3]], [[4, 5], [6, 7]], [[0, 1], [2, 3]]], type: :f32))
   end
 
   test "qr of wide and rank deficient matrices" do
