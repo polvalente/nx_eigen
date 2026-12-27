@@ -140,6 +140,7 @@ defmodule NxEigen.Backend do
 
     # Convert config tuples to lists for NIF
     config_lists = Enum.map(config, &Tuple.to_list/1)
+    tensor = maybe_upcast(tensor, out.type)
     state = NxEigen.NIF.pad(tensor.data.state, val, config_lists)
     %{out | data: %__MODULE__{state: state}}
   end
@@ -716,6 +717,7 @@ defmodule NxEigen.Backend do
 
   @impl true
   def stack(out, tensors, axis) do
+    tensors = Enum.map(tensors, &maybe_upcast(&1, out.type))
     states = Enum.map(tensors, & &1.data.state)
     state = NxEigen.NIF.stack(states, axis)
     %{out | data: %__MODULE__{state: state}}
@@ -855,8 +857,9 @@ defmodule NxEigen.Backend do
   @impl true
   def conv(out, tensor, kernel, opts) do
     # Ensure both tensors are on NxEigen backend
-    tensor = ensure_backend(tensor)
-    kernel = ensure_backend(kernel)
+    # The NIF reads both operands with one type.
+    tensor = maybe_upcast(tensor, out.type)
+    kernel = maybe_upcast(kernel, out.type)
     state = NxEigen.NIF.conv(tensor.data.state, kernel.data.state, opts)
     %{out | data: %__MODULE__{state: state}}
   end
