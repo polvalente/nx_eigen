@@ -762,10 +762,13 @@ defmodule NxEigen.Backend do
     %{out | data: %__MODULE__{state: state}}
   end
 
-  # Custom reduce
+  # Custom reducers are arbitrary Elixir functions, so both reductions run on
+  # Nx.BinaryBackend and copy the result back.
   @impl true
-  def reduce(_out, _tensor, _acc, _opts, _fun) do
-    raise "reduce/5 not supported for NxEigen"
+  def reduce(out, tensor, acc, opts, fun) do
+    on_binary_backend(out, tensor, acc, fun, fn tensor, acc, fun ->
+      Nx.reduce(tensor, acc, [type: out.type] ++ opts, fun)
+    end)
   end
 
   # Window operations
@@ -799,11 +802,9 @@ defmodule NxEigen.Backend do
 
   @impl true
   def window_reduce(out, tensor, acc, window_dimensions, opts, fun) do
-    # For custom window reducers, fall back to Elixir
-    binary_data = to_binary(tensor, :infinity)
-    default_tensor = Nx.from_binary(binary_data, tensor.type, tensor.shape)
-    result = Nx.window_reduce(default_tensor, acc, window_dimensions, opts, fun)
-    from_binary(out, Nx.to_binary(result), [])
+    on_binary_backend(out, tensor, acc, fun, fn tensor, acc, fun ->
+      Nx.window_reduce(tensor, acc, window_dimensions, opts, fun)
+    end)
   end
 
   @impl true
@@ -871,6 +872,27 @@ defmodule NxEigen.Backend do
   end
 
   # Helper functions
+  defp on_binary_backend(out, tensor, acc, fun, reduction) do
+    # A reducer that closes over an NxEigen tensor returns an NxEigen tensor.
+    binary_fun = fn x, y ->
+      case fun.(x, y) do
+        %Nx.Tensor{} = result -> Nx.backend_copy(result, Nx.BinaryBackend)
+        number -> number
+      end
+    end
+
+    result =
+      Nx.with_default_backend(Nx.BinaryBackend, fn ->
+        reduction.(
+          Nx.backend_copy(tensor, Nx.BinaryBackend),
+          Nx.backend_copy(acc, Nx.BinaryBackend),
+          binary_fun
+        )
+      end)
+
+    from_binary(out, Nx.to_binary(result), [])
+  end
+
   defp clamp_indices(start_indices, shape, lengths) do
     shape_list = Tuple.to_list(shape)
 

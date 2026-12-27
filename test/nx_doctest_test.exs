@@ -35,11 +35,6 @@ defmodule NxEigen.DocTest do
     rsqrt: 1
   ]
 
-  @unsupported_ops [
-    reduce: 4,
-    window_reduce: 5
-  ]
-
   @sub_byte_types [
     # Sub-byte types (u2, etc.) not supported
     bit_size: 1
@@ -52,7 +47,6 @@ defmodule NxEigen.DocTest do
       @unsupported_types ++
         @rounding_error ++
         @sub_byte_types ++
-        @unsupported_ops ++
         [
           :moduledoc
         ]
