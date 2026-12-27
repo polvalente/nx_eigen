@@ -429,7 +429,7 @@ jobs:
 
   macos:
     name: macOS
-    runs-on: macos-14
+    runs-on: macos-26
     env:
       MIX_ENV: prod
       ELIXIR_MAKE_CACHE_DIR: ${{ github.workspace }}/cache
@@ -479,7 +479,7 @@ jobs:
       - name: Precompile NIFs
         run: |
           mkdir -p "${ELIXIR_MAKE_CACHE_DIR}"
-          # macOS 14 is ARM64 - will build for arm64 only (native)
+          # macOS 26 is ARM64 - will build for arm64 only (native)
           mix elixir_make.precompile
 
       - name: Test precompiled artifact
@@ -510,10 +510,10 @@ jobs:
         with:
           files: cache/*.tar.gz
 
-  # x86_64 macOS build on older runner
+  # x86_64 macOS build
   macos-x86:
     name: macOS (x86_64)
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     env:
       MIX_ENV: prod
       ELIXIR_MAKE_CACHE_DIR: ${{ github.workspace }}/cache
@@ -563,7 +563,7 @@ jobs:
       - name: Precompile NIFs
         run: |
           mkdir -p "${ELIXIR_MAKE_CACHE_DIR}"
-          # macOS 13 is x86_64 - will build for x86_64 only (native)
+          # macOS 26 Intel is x86_64 - will build for x86_64 only (native)
           mix elixir_make.precompile
 
       - name: Test precompiled artifact
