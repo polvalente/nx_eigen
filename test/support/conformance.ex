@@ -77,6 +77,13 @@ defmodule NxEigen.Conformance do
     {"Nx.from_binary/2", "round-trips sub-byte tensors whose binary is not byte-aligned"}
   ]
 
+  # Precision exclusion: after its tolerance-aware assertion the test bounds the
+  # zero bins by 1.0e-9 and the round trip by 1.0e-8, which a single-precision
+  # FFT does not reach. test/nx_eigen/fft_bluestein_test.exs keeps every check.
+  @unreachable_precision [
+    {"Nx.fft/2", "Bluestein clause"}
+  ]
+
   def configure do
     tolerances =
       for {tests, ulps} <- [{@one_ulp, 1}, {@two_ulps, 2}], {describe, test} <- tests do
@@ -84,6 +91,6 @@ defmodule NxEigen.Conformance do
       end
 
     Nx.Testing.conformance(tolerances, backend: NxEigen.Backend)
-    Nx.Testing.conformance_exclude(@unsupported_dtypes)
+    Nx.Testing.conformance_exclude(@unsupported_dtypes ++ @unreachable_precision)
   end
 end

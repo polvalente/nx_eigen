@@ -1,7 +1,6 @@
 defmodule NxEigen.FFTBluesteinTest do
-  # Every check of the upstream "Nx.fft/2 Bluestein clause" test. Upstream bounds
-  # the zero bins and the round trip below what a single-precision FFT reaches,
-  # so these bounds are the errors measured on the FFTW and Eigen FFT builds.
+  # Every check of the excluded "Nx.fft/2 Bluestein clause" conformance test. The
+  # bounds are the largest errors measured on the FFTW and Eigen FFT builds.
   use ExUnit.Case, async: true
 
   import Nx.Testing
@@ -34,11 +33,11 @@ defmodule NxEigen.FFTBluesteinTest do
       )
 
     zeros = Nx.broadcast(0, spectrum)
-    assert_all_close(Nx.real(zeros_check), zeros, atol: 3.0e-5, rtol: 0.0)
-    assert_all_close(Nx.imag(zeros_check), zeros, atol: 3.0e-5, rtol: 0.0)
+    assert_all_close(Nx.real(zeros_check), zeros, atol: 2.84e-5, rtol: 0.0)
+    assert_all_close(Nx.imag(zeros_check), zeros, atol: 2.84e-5, rtol: 0.0)
 
     round_trip = Nx.ifft(spectrum)
-    assert_all_close(input, Nx.real(round_trip), atol: 1.2e-7, rtol: 0.0)
-    assert_all_close(zeros, Nx.imag(round_trip), atol: 1.2e-7, rtol: 0.0)
+    assert_all_close(input, Nx.real(round_trip), atol: 1.1921e-7, rtol: 0.0)
+    assert_all_close(zeros, Nx.imag(round_trip), atol: 1.1921e-7, rtol: 0.0)
   end
 end
