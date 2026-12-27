@@ -331,18 +331,30 @@ FINE_NIF(to_binary_nif, 0);
 
 // --- Safe Helpers for Complex-Sensitive Ops ---
 
+// Eigen's min drops or keeps a NaN depending on whether it vectorizes.
 template <typename T> auto safe_min(const T &a, const T &b) {
-  if constexpr (Eigen::NumTraits<typename T::Scalar>::IsComplex)
+  using Scalar = typename T::Scalar;
+  if constexpr (Eigen::NumTraits<Scalar>::IsComplex)
     return a;
   else
-    return a.min(b);
+    return a.binaryExpr(b, [](Scalar x, Scalar y) {
+      if (std::isnan(x))
+        return x;
+      return (std::isnan(y) || y < x) ? y : x;
+    });
 }
 
+// Eigen's max drops or keeps a NaN depending on whether it vectorizes.
 template <typename T> auto safe_max(const T &a, const T &b) {
-  if constexpr (Eigen::NumTraits<typename T::Scalar>::IsComplex)
+  using Scalar = typename T::Scalar;
+  if constexpr (Eigen::NumTraits<Scalar>::IsComplex)
     return a;
   else
-    return a.max(b);
+    return a.binaryExpr(b, [](Scalar x, Scalar y) {
+      if (std::isnan(x))
+        return x;
+      return (std::isnan(y) || x < y) ? y : x;
+    });
 }
 
 template <typename T> auto safe_atan2(const T &y, const T &x) {
@@ -1048,31 +1060,6 @@ is_infinity_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
   return result;
 }
 FINE_NIF(is_infinity_nif, 0);
-
-// Clip - clamp values between min and max
-static fine::ResourcePtr<EigenTensor>
-clip_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor, double min_val,
-         double max_val) {
-  auto result = fine::make_resource<EigenTensor>();
-  result->shape = tensor->shape;
-  std::visit(
-      [&](auto &mat) {
-        using T = typename std::decay_t<decltype(mat)>;
-        using Scalar = typename T::Scalar;
-        auto &res_mat = result->data().emplace<T>();
-        if constexpr (!Eigen::NumTraits<Scalar>::IsComplex) {
-          Scalar min_s = static_cast<Scalar>(min_val);
-          Scalar max_s = static_cast<Scalar>(max_val);
-          res_mat.resize(mat.size());
-          res_mat = mat.cwiseMax(min_s).cwiseMin(max_s);
-        } else {
-          throw std::runtime_error("Clip not supported for complex types");
-        }
-      },
-      tensor->data());
-  return result;
-}
-FINE_NIF(clip_nif, 0);
 
 // Reverse - reverse tensor along specified axes
 fine::ResourcePtr<EigenTensor>
@@ -4347,6 +4334,20 @@ pad_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
 FINE_NIF(pad_nif, 0);
 
 // Reduction operations - separate reducers for each operation
+template <typename T> static T lowest_value() {
+  if constexpr (std::numeric_limits<T>::has_infinity)
+    return -std::numeric_limits<T>::infinity();
+  else
+    return std::numeric_limits<T>::lowest();
+}
+
+template <typename T> static T highest_value() {
+  if constexpr (std::numeric_limits<T>::has_infinity)
+    return std::numeric_limits<T>::infinity();
+  else
+    return std::numeric_limits<T>::max();
+}
+
 // Reduction helper macro for common setup
 #define REDUCE_SETUP()                                                         \
   auto result = fine::make_resource<EigenTensor>();                            \
@@ -4465,7 +4466,7 @@ reduce_max_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
           auto &out_arr = result->data().emplace<FlatArray<T>>();
           out_arr.resize(total_out);
           for (size_t i = 0; i < total_out; ++i)
-            out_arr[i] = std::numeric_limits<T>::lowest();
+            out_arr[i] = lowest_value<T>();
           for (size_t i = 0; i < in_arr.size(); ++i) {
             size_t out_idx = 0;
             for (int d = 0; d < in_rank; ++d) {
@@ -4478,7 +4479,8 @@ reduce_max_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
                   std::to_string(out_idx) +
                   " out of bounds (size: " + std::to_string(total_out) + ")");
             }
-            if (in_arr[i] > out_arr[out_idx])
+            // A NaN is taken and then never replaced.
+            if (std::isnan(in_arr[i]) || in_arr[i] > out_arr[out_idx])
               out_arr[out_idx] = in_arr[i];
           }
         }
@@ -4502,7 +4504,7 @@ reduce_min_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
           auto &out_arr = result->data().emplace<FlatArray<T>>();
           out_arr.resize(total_out);
           for (size_t i = 0; i < total_out; ++i)
-            out_arr[i] = std::numeric_limits<T>::max();
+            out_arr[i] = highest_value<T>();
           for (size_t i = 0; i < in_arr.size(); ++i) {
             size_t out_idx = 0;
             for (int d = 0; d < in_rank; ++d) {
@@ -4515,7 +4517,7 @@ reduce_min_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
                   std::to_string(out_idx) +
                   " out of bounds (size: " + std::to_string(total_out) + ")");
             }
-            if (in_arr[i] < out_arr[out_idx])
+            if (std::isnan(in_arr[i]) || in_arr[i] < out_arr[out_idx])
               out_arr[out_idx] = in_arr[i];
           }
         }
@@ -4595,17 +4597,12 @@ FINE_NIF(any_nif, 0);
 
 // ArgMax / ArgMin helpers
 struct ArgMaxOp {
-  template <typename T> static T init() {
-    return std::numeric_limits<T>::lowest();
-  }
+  template <typename T> static T init() { return lowest_value<T>(); }
   template <typename T>
   static bool should_update(const T &val, const T &current, bool tie_break_high) {
-    // NaN always wins (NaN propagates)
-    if (std::isnan(val) && !std::isnan(current)) return true;
-    // Don't replace NaN with non-NaN
+    // The last NaN wins, whatever the tie break, as in Nx.BinaryBackend.
+    if (std::isnan(val)) return true;
     if (std::isnan(current)) return false;
-    // If val is also NaN, normal comparison (which will be false, so no update unless tie_break_high with NaN==NaN)
-    if (std::isnan(val)) return false;
 
     if (tie_break_high) {
       return val >= current;  // >= to prefer higher index on ties
@@ -4616,17 +4613,12 @@ struct ArgMaxOp {
 };
 
 struct ArgMinOp {
-  template <typename T> static T init() {
-    return std::numeric_limits<T>::max();
-  }
+  template <typename T> static T init() { return highest_value<T>(); }
   template <typename T>
   static bool should_update(const T &val, const T &current, bool tie_break_high) {
-    // NaN always wins (NaN propagates)
-    if (std::isnan(val) && !std::isnan(current)) return true;
-    // Don't replace NaN with non-NaN
+    // The last NaN wins, whatever the tie break, as in Nx.BinaryBackend.
+    if (std::isnan(val)) return true;
     if (std::isnan(current)) return false;
-    // If val is also NaN, normal comparison (which will be false, so no update unless tie_break_high with NaN==NaN)
-    if (std::isnan(val)) return false;
 
     if (tie_break_high) {
       return val <= current;  // <= to prefer higher index on ties

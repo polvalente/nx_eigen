@@ -589,15 +589,11 @@ defmodule NxEigen.Backend do
   end
 
   # Utility operations
+  # Composed from max and min so that a NaN in any argument propagates.
   @impl true
   def clip(out, tensor, min, max) do
-    # Convert tensor to output type if needed
-    tensor = if tensor.type != out.type, do: Nx.as_type(tensor, out.type), else: tensor
-
-    min_val = Nx.to_number(min) * 1.0
-    max_val = Nx.to_number(max) * 1.0
-    state = NxEigen.NIF.clip(tensor.data.state, min_val, max_val)
-    %{out | data: %__MODULE__{state: state}}
+    lower_bounded = __MODULE__.max(out, tensor, min)
+    __MODULE__.min(out, lower_bounded, max)
   end
 
   @impl true

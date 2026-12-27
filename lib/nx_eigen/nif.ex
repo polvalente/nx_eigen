@@ -212,9 +212,6 @@ defmodule NxEigen.NIF do
   defp is_infinity_nif(_t), do: :erlang.nif_error(:nif_not_loaded)
 
   # Utility ops
-  def clip(t, min, max), do: clip_nif(t, min, max)
-  defp clip_nif(_t, _min, _max), do: :erlang.nif_error(:nif_not_loaded)
-
   def reverse(t, axes), do: reverse_nif(t, axes)
   defp reverse_nif(_t, _axes), do: :erlang.nif_error(:nif_not_loaded)
 
