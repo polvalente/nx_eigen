@@ -212,7 +212,8 @@ to work out the download URL.
 
 ### macOS (Native builds only)
 
-macOS builds are done on native runners in CI or locally:
+macOS builds are done on native runners in CI or locally. Published binaries are
+built on macOS 26 and support that version or later.
 
 - `x86_64-apple-darwin` - Intel macOS
 - `aarch64-apple-darwin` - Apple Silicon (M1/M2/M3) macOS
@@ -258,8 +259,8 @@ Precompiled binaries are automatically built on native runners when you push a v
 
 **macOS builds**:
 
-- `x86_64`: Runs on `macos-15-intel` (native Intel)
-- `aarch64`: Runs on `macos-14` (native Apple Silicon)
+- `x86_64`: Runs on `macos-26-intel` (native Intel)
+- `aarch64`: Runs on `macos-26` (native Apple Silicon)
 
 The Linux and macOS jobs above run on native architecture runners.
 

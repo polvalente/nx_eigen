@@ -32,6 +32,8 @@ defmodule NxEigen.MixProject do
       app: :nx_eigen,
       version: @version,
       elixir: "~> 1.18",
+      elixirc_paths: elixirc_paths(Mix.env()),
+      test_paths: ["test", "deps/nx/nx/conformance"],
       start_permanent: Mix.env() == :prod,
       compilers: [:elixir_make] ++ Mix.compilers(),
       make_targets: ["all"],
@@ -72,6 +74,9 @@ defmodule NxEigen.MixProject do
       source_url: @source_url
     ]
   end
+
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_), do: ["lib"]
 
   defp make_env do
     fine_include =
@@ -124,7 +129,9 @@ defmodule NxEigen.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:nx, "~> 1.0"},
+      # Use GitHub Nx until a Hex release ships the conformance suite.
+      {:nx,
+       github: "elixir-nx/nx", ref: "3dbca459bbaf4b0a5186e2bc8e51f9091e73941c", sparse: "nx"},
       {:elixir_make, "~> 0.8", runtime: false},
       {:cc_precompiler, "~> 0.1", runtime: false},
       {:fine, "~> 0.1.0"},

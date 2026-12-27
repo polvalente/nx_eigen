@@ -263,7 +263,7 @@ Add `nx_eigen` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:nx, "~> 1.0"},
+    {:nx, "~> 1.1"},
     {:nx_eigen, "~> 0.2.0"}
   ]
 end
@@ -274,7 +274,7 @@ end
 - Linux: x86_64, aarch64, riscv64 (glibc)
 - Arduino Uno Q: aarch64 (**optimized** via `aarch64-arduino-uno-q-linux-gnu`; requires `TARGET_ARCH/TARGET_OS/TARGET_ABI` env vars)
 - Nerves: Cortex-A7 systems such as `nerves_system_trellis`, and aarch64 systems such as `nerves_system_rpi4` and `nerves_system_rpi5` (no configuration needed)
-- macOS: x86_64 (Intel), aarch64 (Apple Silicon)
+- macOS 26 or later: x86_64 (Intel), aarch64 (Apple Silicon)
 
 No need to install FFTW separately - it's statically linked into the precompiled binaries.
 
@@ -288,7 +288,7 @@ These binaries are produced by GitHub Actions on version tags; see [PRECOMPILATI
 | **Arduino Uno Q** | **aarch64** | **Optimized with `-march=armv8-a+crypto+crc`** |
 | Linux (glibc) | armv7 hard-float | Cortex-A7 (`-mcpu=cortex-a7 -mfpu=neon-vfpv4`), FFT via Eigen; covers Nerves armv7 targets |
 | Nerves | aarch64 | `nerves_system_rpi4` / `nerves_system_rpi5`. Built with the Nerves 13.2 toolchain so the binary needs glibc 2.38, FFT via Eigen |
-| macOS | x86_64, aarch64 | Intel and Apple Silicon |
+| macOS 26+ | x86_64, aarch64 | Intel and Apple Silicon |
 
 The Arduino Uno Q target is specifically optimized for the Qualcomm QRB2210 processor (ARM Cortex-A53) with cryptographic and CRC extensions enabled for maximum performance.
 
@@ -413,7 +413,7 @@ so `mix firmware` downloads the right one for the target.
 ```elixir
 def deps do
   [
-    {:nx, "~> 1.0"},
+    {:nx, "~> 1.1"},
     {:nx_eigen, "~> 0.2.0"}
   ]
 end

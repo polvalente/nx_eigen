@@ -140,6 +140,7 @@ defmodule NxEigen.Backend do
 
     # Convert config tuples to lists for NIF
     config_lists = Enum.map(config, &Tuple.to_list/1)
+    tensor = maybe_upcast(tensor, out.type)
     state = NxEigen.NIF.pad(tensor.data.state, val, config_lists)
     %{out | data: %__MODULE__{state: state}}
   end
@@ -307,11 +308,13 @@ defmodule NxEigen.Backend do
     lower = Keyword.get(opts, :lower, true)
     left_side = Keyword.get(opts, :left_side, true)
 
-    transform_a =
+    # Conjugation keeps the triangle, so :conjugate is a plain solve on conj(a).
+    {a, transform_a} =
       case Keyword.get(opts, :transform_a, :none) do
-        :none -> 0
-        :transpose -> 1
-        :adjoint -> 2
+        :none -> {a, 0}
+        :transpose -> {a, 1}
+        :adjoint -> {a, 2}
+        :conjugate -> {maybe_conjugate(a), 0}
       end
 
     # Reshape B if it is a vector to make it compatible with C++ NIF (which expects matrix)
@@ -428,6 +431,10 @@ defmodule NxEigen.Backend do
       out = Nx.template(tensor.shape, type)
       as_type(out, tensor)
     end
+  end
+
+  defp maybe_conjugate(tensor) do
+    if Nx.Type.complex?(tensor.type), do: conjugate(tensor, tensor), else: tensor
   end
 
   defp ensure_backend(%Nx.Tensor{data: %__MODULE__{}} = tensor), do: tensor
@@ -589,15 +596,11 @@ defmodule NxEigen.Backend do
   end
 
   # Utility operations
+  # Composed from max and min so that a NaN in any argument propagates.
   @impl true
   def clip(out, tensor, min, max) do
-    # Convert tensor to output type if needed
-    tensor = if tensor.type != out.type, do: Nx.as_type(tensor, out.type), else: tensor
-
-    min_val = Nx.to_number(min) * 1.0
-    max_val = Nx.to_number(max) * 1.0
-    state = NxEigen.NIF.clip(tensor.data.state, min_val, max_val)
-    %{out | data: %__MODULE__{state: state}}
+    lower_bounded = __MODULE__.max(out, tensor, min)
+    __MODULE__.min(out, lower_bounded, max)
   end
 
   @impl true
@@ -720,6 +723,7 @@ defmodule NxEigen.Backend do
 
   @impl true
   def stack(out, tensors, axis) do
+    tensors = Enum.map(tensors, &maybe_upcast(&1, out.type))
     states = Enum.map(tensors, & &1.data.state)
     state = NxEigen.NIF.stack(states, axis)
     %{out | data: %__MODULE__{state: state}}
@@ -758,10 +762,13 @@ defmodule NxEigen.Backend do
     %{out | data: %__MODULE__{state: state}}
   end
 
-  # Custom reduce
+  # Custom reducers are arbitrary Elixir functions, so both reductions run on
+  # Nx.BinaryBackend and copy the result back.
   @impl true
-  def reduce(_out, _tensor, _acc, _opts, _fun) do
-    raise "reduce/5 not supported for NxEigen"
+  def reduce(out, tensor, acc, opts, fun) do
+    on_binary_backend(out, tensor, acc, fun, fn tensor, acc, fun ->
+      Nx.reduce(tensor, acc, [type: out.type] ++ opts, fun)
+    end)
   end
 
   # Window operations
@@ -795,11 +802,9 @@ defmodule NxEigen.Backend do
 
   @impl true
   def window_reduce(out, tensor, acc, window_dimensions, opts, fun) do
-    # For custom window reducers, fall back to Elixir
-    binary_data = to_binary(tensor, :infinity)
-    default_tensor = Nx.from_binary(binary_data, tensor.type, tensor.shape)
-    result = Nx.window_reduce(default_tensor, acc, window_dimensions, opts, fun)
-    from_binary(out, Nx.to_binary(result), [])
+    on_binary_backend(out, tensor, acc, fun, fn tensor, acc, fun ->
+      Nx.window_reduce(tensor, acc, window_dimensions, opts, fun)
+    end)
   end
 
   @impl true
@@ -859,13 +864,35 @@ defmodule NxEigen.Backend do
   @impl true
   def conv(out, tensor, kernel, opts) do
     # Ensure both tensors are on NxEigen backend
-    tensor = ensure_backend(tensor)
-    kernel = ensure_backend(kernel)
+    # The NIF reads both operands with one type.
+    tensor = maybe_upcast(tensor, out.type)
+    kernel = maybe_upcast(kernel, out.type)
     state = NxEigen.NIF.conv(tensor.data.state, kernel.data.state, opts)
     %{out | data: %__MODULE__{state: state}}
   end
 
   # Helper functions
+  defp on_binary_backend(out, tensor, acc, fun, reduction) do
+    # A reducer that closes over an NxEigen tensor returns an NxEigen tensor.
+    binary_fun = fn x, y ->
+      case fun.(x, y) do
+        %Nx.Tensor{} = result -> Nx.backend_copy(result, Nx.BinaryBackend)
+        number -> number
+      end
+    end
+
+    result =
+      Nx.with_default_backend(Nx.BinaryBackend, fn ->
+        reduction.(
+          Nx.backend_copy(tensor, Nx.BinaryBackend),
+          Nx.backend_copy(acc, Nx.BinaryBackend),
+          binary_fun
+        )
+      end)
+
+    from_binary(out, Nx.to_binary(result), [])
+  end
+
   defp clamp_indices(start_indices, shape, lengths) do
     shape_list = Tuple.to_list(shape)
 

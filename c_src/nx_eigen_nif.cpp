@@ -202,12 +202,30 @@ fine::ResourcePtr<EigenTensor> from_binary_nif(ErlNifEnv *env,
 }
 FINE_NIF(from_binary_nif, 0);
 
+// A plain float to integer cast is undefined for NaN and out of range values,
+// and x86 and ARM differ. As in Nx.BinaryBackend, infinities saturate and finite
+// values are truncated and keep their low bits.
+template <typename Int> Int float_to_int(double x) {
+  if (std::isnan(x))
+    return 0;
+  if (std::isinf(x))
+    return x > 0 ? std::numeric_limits<Int>::max()
+                 : std::numeric_limits<Int>::min();
+  const double low = std::fmod(std::trunc(x), 18446744073709551616.0);
+  const uint64_t bits = static_cast<uint64_t>(std::abs(low));
+  return static_cast<Int>(low < 0 ? 0 - bits : bits);
+}
+
 template <typename NewScalar, typename Arr>
 void cast_and_assign(FlatArray<NewScalar> &res, const Arr &src) {
   using OldScalar = typename Arr::Scalar;
   if constexpr (Eigen::NumTraits<OldScalar>::IsComplex &&
                 !Eigen::NumTraits<NewScalar>::IsComplex) {
-    res = src.real().template cast<NewScalar>();
+    cast_and_assign<NewScalar>(res, src.real().eval());
+  } else if constexpr (std::is_floating_point_v<OldScalar> &&
+                       std::is_integral_v<NewScalar>) {
+    res = src.unaryExpr(
+        [](OldScalar x) { return float_to_int<NewScalar>(x); });
   } else {
     res = src.template cast<NewScalar>();
   }
@@ -331,18 +349,30 @@ FINE_NIF(to_binary_nif, 0);
 
 // --- Safe Helpers for Complex-Sensitive Ops ---
 
+// Eigen's min drops or keeps a NaN depending on whether it vectorizes.
 template <typename T> auto safe_min(const T &a, const T &b) {
-  if constexpr (Eigen::NumTraits<typename T::Scalar>::IsComplex)
+  using Scalar = typename T::Scalar;
+  if constexpr (Eigen::NumTraits<Scalar>::IsComplex)
     return a;
   else
-    return a.min(b);
+    return a.binaryExpr(b, [](Scalar x, Scalar y) {
+      if (std::isnan(x))
+        return x;
+      return (std::isnan(y) || y < x) ? y : x;
+    });
 }
 
+// Eigen's max drops or keeps a NaN depending on whether it vectorizes.
 template <typename T> auto safe_max(const T &a, const T &b) {
-  if constexpr (Eigen::NumTraits<typename T::Scalar>::IsComplex)
+  using Scalar = typename T::Scalar;
+  if constexpr (Eigen::NumTraits<Scalar>::IsComplex)
     return a;
   else
-    return a.max(b);
+    return a.binaryExpr(b, [](Scalar x, Scalar y) {
+      if (std::isnan(x))
+        return x;
+      return (std::isnan(y) || x < y) ? y : x;
+    });
 }
 
 template <typename T> auto safe_atan2(const T &y, const T &x) {
@@ -524,11 +554,22 @@ template <typename T> FlatArray<uint8_t> safe_le(const T &a, const T &b) {
   }                                                                            \
   FINE_NIF(name, 0)
 
+// Eigen's vectorized float pow is less accurate than libm on x86.
+template <typename T>
+FlatArray<typename T::Scalar> nx_pow(const T &base, const T &exponent) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return base.binaryExpr(exponent,
+                           [](Scalar x, Scalar y) { return std::pow(x, y); });
+  else
+    return base.pow(exponent);
+}
+
 NX_EIGEN_BINARY_OP(add_nif, l_mat + r_mat);
 NX_EIGEN_BINARY_OP(subtract_nif, l_mat - r_mat);
 NX_EIGEN_BINARY_OP(multiply_nif, l_mat *r_mat);
 NX_EIGEN_BINARY_OP(divide_nif, l_mat / r_mat);
-NX_EIGEN_BINARY_OP(pow_nif, l_mat.pow(r_mat));
+NX_EIGEN_BINARY_OP(pow_nif, nx_pow(l_mat, r_mat));
 
 NX_EIGEN_BINARY_REAL_OP(min_nif, safe_min(l_mat, r_mat));
 NX_EIGEN_BINARY_REAL_OP(max_nif, safe_max(l_mat, r_mat));
@@ -672,7 +713,58 @@ logical_xor_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> left,
 FINE_NIF(logical_xor_nif, 0);
 
 // Unary ops
-NX_EIGEN_UNARY_OP(exp_nif, mat.exp());
+// Eigen's exp clamps its argument, so large negative inputs give a small
+// non-zero value where the result is zero. Those elements go through libm.
+template <typename T> FlatArray<typename T::Scalar> nx_exp(const T &mat) {
+  using Scalar = typename T::Scalar;
+  FlatArray<Scalar> res = mat.exp();
+  if constexpr (std::is_floating_point_v<Scalar>) {
+    const Scalar threshold = std::log(std::numeric_limits<Scalar>::min());
+    for (Eigen::Index i = 0; i < mat.size(); ++i) {
+      if (mat[i] < threshold)
+        res[i] = std::exp(mat[i]);
+    }
+  }
+  return res;
+}
+
+// Complex inputs keep the naive formula.
+template <typename T> FlatArray<typename T::Scalar> nx_expm1(const T &mat) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return mat.unaryExpr([](Scalar x) { return std::expm1(x); });
+  else
+    return mat.exp() - Scalar(1);
+}
+
+template <typename T> FlatArray<typename T::Scalar> nx_log1p(const T &mat) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return mat.unaryExpr([](Scalar x) { return std::log1p(x); });
+  else
+    return (mat + Scalar(1)).log();
+}
+
+// Eigen's vectorized sqrt on x86 is approximate and gives NaN for infinity.
+template <typename T> FlatArray<typename T::Scalar> nx_sqrt(const T &mat) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return mat.unaryExpr([](Scalar x) { return std::sqrt(x); });
+  else
+    return mat.sqrt();
+}
+
+// Eigen's rsqrt gives NaN for infinity and drops the sign of -0.
+template <typename T> FlatArray<typename T::Scalar> nx_rsqrt(const T &mat) {
+  using Scalar = typename T::Scalar;
+  if constexpr (std::is_floating_point_v<Scalar>)
+    return mat.unaryExpr(
+        [](Scalar x) { return Scalar(1) / std::sqrt(x); });
+  else
+    return mat.rsqrt();
+}
+
+NX_EIGEN_UNARY_OP(exp_nif, nx_exp(mat));
 NX_EIGEN_UNARY_OP(log_nif, mat.log());
 NX_EIGEN_UNARY_OP(sin_nif, mat.sin());
 NX_EIGEN_UNARY_OP(cos_nif, mat.cos());
@@ -710,12 +802,12 @@ abs_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
 }
 FINE_NIF(abs_nif, 0);
 
-NX_EIGEN_UNARY_OP(sqrt_nif, mat.sqrt());
+NX_EIGEN_UNARY_OP(sqrt_nif, nx_sqrt(mat));
 NX_EIGEN_UNARY_OP(sigmoid_nif, (1.0 + (-mat).exp()).inverse());
 
-NX_EIGEN_UNARY_REAL_OP(asinh_nif, mat.asinh());
-NX_EIGEN_UNARY_REAL_OP(acosh_nif, mat.acosh());
-NX_EIGEN_UNARY_REAL_OP(atanh_nif, mat.atanh());
+NX_EIGEN_UNARY_OP(asinh_nif, mat.unaryExpr([](auto x) { return std::asinh(x); }));
+NX_EIGEN_UNARY_OP(acosh_nif, mat.unaryExpr([](auto x) { return std::acosh(x); }));
+NX_EIGEN_UNARY_OP(atanh_nif, mat.unaryExpr([](auto x) { return std::atanh(x); }));
 NX_EIGEN_UNARY_REAL_OP(ceil_nif, safe_ceil(mat));
 NX_EIGEN_UNARY_REAL_OP(floor_nif, safe_floor(mat));
 NX_EIGEN_UNARY_REAL_OP(round_nif, safe_round(mat));
@@ -759,7 +851,11 @@ cbrt_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
                       Eigen::NumTraits<Scalar>::IsComplex) {
           res_mat.resize(mat.size());
           for (size_t i = 0; i < mat.size(); ++i) {
-            res_mat[i] = std::pow(mat[i], Scalar(1.0 / 3.0));
+            // std::cbrt keeps the real root of a negative number.
+            if constexpr (std::is_floating_point_v<Scalar>)
+              res_mat[i] = std::cbrt(mat[i]);
+            else
+              res_mat[i] = std::pow(mat[i], Scalar(1.0 / 3.0));
           }
         } else {
           throw std::runtime_error("cbrt not supported for integer types");
@@ -770,13 +866,9 @@ cbrt_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
 }
 FINE_NIF(cbrt_nif, 0);
 
-NX_EIGEN_UNARY_OP(
-    expm1_nif,
-    mat.exp() - static_cast<typename std::decay_t<decltype(mat)>::Scalar>(1));
-NX_EIGEN_UNARY_OP(
-    log1p_nif,
-    (mat + static_cast<typename std::decay_t<decltype(mat)>::Scalar>(1)).log());
-NX_EIGEN_UNARY_OP(rsqrt_nif, mat.rsqrt());
+NX_EIGEN_UNARY_OP(expm1_nif, nx_expm1(mat));
+NX_EIGEN_UNARY_OP(log1p_nif, nx_log1p(mat));
+NX_EIGEN_UNARY_OP(rsqrt_nif, nx_rsqrt(mat));
 
 // erf and erfc using std library functions
 static fine::ResourcePtr<EigenTensor>
@@ -1765,31 +1857,35 @@ stack_nif(ErlNifEnv *env, std::vector<fine::ResourcePtr<EigenTensor>> tensors,
 }
 FINE_NIF(stack_nif, 0);
 
-// Erf inverse - approximation for real types
+// Winitzki's approximation, refined with Halley steps on erf(x) = y. Near
+// |y| = 1 the residual is taken from erfc, which keeps its precision there.
+static double erf_inv_double(double y) {
+  if (std::isnan(y) || y < -1.0 || y > 1.0)
+    return std::numeric_limits<double>::quiet_NaN();
+  if (y == 0.0)
+    return y;
+  const double a = std::abs(y);
+  if (a == 1.0)
+    return std::copysign(std::numeric_limits<double>::infinity(), y);
+
+  const double k = 0.147;
+  const double ln_term = std::log1p(-a * a);
+  const double first = 2.0 / (M_PI * k) + ln_term / 2.0;
+  double x = std::sqrt(std::sqrt(first * first - ln_term / k) - first);
+
+  for (int i = 0; i < 4; ++i) {
+    const double residual =
+        a > 0.5 ? (1.0 - a) - std::erfc(x) : std::erf(x) - a;
+    const double step = residual / (M_2_SQRTPI * std::exp(-x * x));
+    x -= step / (1.0 + x * step);
+  }
+  return std::copysign(x, y);
+}
+
 static fine::ResourcePtr<EigenTensor>
 erf_inv_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
   auto result = fine::make_resource<EigenTensor>();
   result->shape = tensor->shape;
-
-  // Using approximation from
-  // https://en.wikipedia.org/wiki/Error_function#Numerical_approximations
-  auto erf_inv_approx = [](double x) -> double {
-    if (x < -1.0 || x > 1.0)
-      return NAN;
-    if (x == 0.0)
-      return 0.0;
-    if (x == 1.0)
-      return INFINITY;
-    if (x == -1.0)
-      return -INFINITY;
-
-    double a = 0.147;
-    double ln_term = std::log(1.0 - x * x);
-    double first = 2.0 / (M_PI * a) + ln_term / 2.0;
-    double second = ln_term / a;
-    double result = std::sqrt(std::sqrt(first * first - second) - first);
-    return (x < 0) ? -result : result;
-  };
 
   std::visit(
       [&](auto &mat) {
@@ -1800,7 +1896,7 @@ erf_inv_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
           res_mat.resize(mat.size());
           for (size_t i = 0; i < mat.size(); ++i) {
             res_mat[i] = static_cast<Scalar>(
-                erf_inv_approx(static_cast<double>(mat[i])));
+                erf_inv_double(static_cast<double>(mat[i])));
           }
         } else {
           throw std::runtime_error(
@@ -3139,8 +3235,8 @@ struct ConvOptions {
   std::vector<std::pair<int64_t, int64_t>> padding;
   std::vector<int64_t> input_dilation;
   std::vector<int64_t> kernel_dilation;
-  int64_t feature_group_size;
-  int64_t batch_group_size;
+  int64_t feature_group_size = 1;
+  int64_t batch_group_size = 1;
   std::vector<int64_t> input_permutation;
   std::vector<int64_t> kernel_permutation;
   std::vector<int64_t> output_permutation;
@@ -3388,7 +3484,8 @@ static ERL_NIF_TERM conv_nif(ErlNifEnv *env, int argc,
     int spatial_dims = rank - 2;
 
     // Calculate output spatial dimensions (in logical space)
-    std::vector<int64_t> logical_out_shape = {batch_size, out_channels};
+    std::vector<int64_t> logical_out_shape = {batch_size / opts.batch_group_size,
+                                              out_channels};
 
     for (int i = 0; i < spatial_dims; ++i) {
       int64_t in_size = logical_in_shape[i + 2];
@@ -3495,7 +3592,9 @@ static ERL_NIF_TERM conv_nif(ErlNifEnv *env, int argc,
                                         >::type>::type;
 
           // Calculate canonical output shape
-          std::vector<int64_t> canonical_out_shape = {batch_size_can,
+          const int64_t out_batch_size =
+              batch_size_can / opts.batch_group_size;
+          std::vector<int64_t> canonical_out_shape = {out_batch_size,
                                                       out_channels_can};
           for (int i = 0; i < spatial_dims; ++i) {
             canonical_out_shape.push_back(logical_out_shape[i + 2]);
@@ -3543,8 +3642,18 @@ static ERL_NIF_TERM conv_nif(ErlNifEnv *env, int argc,
 
           // Simplified convolution on canonical layout - no permutation logic
           // needed
-          for (int64_t b = 0; b < batch_size_can; ++b) {
+          // Output channels are split evenly among the groups. Each batch
+          // group reads its own slice of the batch and each feature group its
+          // own slice of the input channels.
+          for (int64_t b = 0; b < out_batch_size; ++b) {
             for (int64_t oc = 0; oc < out_channels_can; ++oc) {
+              const int64_t in_batch =
+                  oc / (out_channels_can / opts.batch_group_size) *
+                      out_batch_size +
+                  b;
+              const int64_t channel_offset =
+                  oc / (out_channels_can / opts.feature_group_size) *
+                  kernel_channels_can;
               // Iterate over output spatial dimensions
               std::function<void(int, std::vector<int64_t> &)>
                   iterate_out_spatial;
@@ -3604,7 +3713,8 @@ static ERL_NIF_TERM conv_nif(ErlNifEnv *env, int argc,
                         if (valid) {
                           // Compute input index
                           size_t in_idx =
-                              b * in_strides[0] + ic * in_strides[1];
+                              in_batch * in_strides[0] +
+                              (channel_offset + ic) * in_strides[1];
                           for (int i = 0; i < spatial_dims; ++i) {
                             in_idx += in_spatial[i] * in_strides[i + 2];
                           }
@@ -4347,6 +4457,20 @@ pad_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
 FINE_NIF(pad_nif, 0);
 
 // Reduction operations - separate reducers for each operation
+template <typename T> static T lowest_value() {
+  if constexpr (std::numeric_limits<T>::has_infinity)
+    return -std::numeric_limits<T>::infinity();
+  else
+    return std::numeric_limits<T>::lowest();
+}
+
+template <typename T> static T highest_value() {
+  if constexpr (std::numeric_limits<T>::has_infinity)
+    return std::numeric_limits<T>::infinity();
+  else
+    return std::numeric_limits<T>::max();
+}
+
 // Reduction helper macro for common setup
 #define REDUCE_SETUP()                                                         \
   auto result = fine::make_resource<EigenTensor>();                            \
@@ -4465,7 +4589,7 @@ reduce_max_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
           auto &out_arr = result->data().emplace<FlatArray<T>>();
           out_arr.resize(total_out);
           for (size_t i = 0; i < total_out; ++i)
-            out_arr[i] = std::numeric_limits<T>::lowest();
+            out_arr[i] = lowest_value<T>();
           for (size_t i = 0; i < in_arr.size(); ++i) {
             size_t out_idx = 0;
             for (int d = 0; d < in_rank; ++d) {
@@ -4478,7 +4602,8 @@ reduce_max_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
                   std::to_string(out_idx) +
                   " out of bounds (size: " + std::to_string(total_out) + ")");
             }
-            if (in_arr[i] > out_arr[out_idx])
+            // A NaN is taken and then never replaced.
+            if (std::isnan(in_arr[i]) || in_arr[i] > out_arr[out_idx])
               out_arr[out_idx] = in_arr[i];
           }
         }
@@ -4502,7 +4627,7 @@ reduce_min_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
           auto &out_arr = result->data().emplace<FlatArray<T>>();
           out_arr.resize(total_out);
           for (size_t i = 0; i < total_out; ++i)
-            out_arr[i] = std::numeric_limits<T>::max();
+            out_arr[i] = highest_value<T>();
           for (size_t i = 0; i < in_arr.size(); ++i) {
             size_t out_idx = 0;
             for (int d = 0; d < in_rank; ++d) {
@@ -4515,7 +4640,7 @@ reduce_min_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
                   std::to_string(out_idx) +
                   " out of bounds (size: " + std::to_string(total_out) + ")");
             }
-            if (in_arr[i] < out_arr[out_idx])
+            if (std::isnan(in_arr[i]) || in_arr[i] < out_arr[out_idx])
               out_arr[out_idx] = in_arr[i];
           }
         }
@@ -4595,17 +4720,12 @@ FINE_NIF(any_nif, 0);
 
 // ArgMax / ArgMin helpers
 struct ArgMaxOp {
-  template <typename T> static T init() {
-    return std::numeric_limits<T>::lowest();
-  }
+  template <typename T> static T init() { return lowest_value<T>(); }
   template <typename T>
   static bool should_update(const T &val, const T &current, bool tie_break_high) {
-    // NaN always wins (NaN propagates)
-    if (std::isnan(val) && !std::isnan(current)) return true;
-    // Don't replace NaN with non-NaN
+    // The last NaN wins, whatever the tie break, as in Nx.BinaryBackend.
+    if (std::isnan(val)) return true;
     if (std::isnan(current)) return false;
-    // If val is also NaN, normal comparison (which will be false, so no update unless tie_break_high with NaN==NaN)
-    if (std::isnan(val)) return false;
 
     if (tie_break_high) {
       return val >= current;  // >= to prefer higher index on ties
@@ -4616,17 +4736,12 @@ struct ArgMaxOp {
 };
 
 struct ArgMinOp {
-  template <typename T> static T init() {
-    return std::numeric_limits<T>::max();
-  }
+  template <typename T> static T init() { return highest_value<T>(); }
   template <typename T>
   static bool should_update(const T &val, const T &current, bool tie_break_high) {
-    // NaN always wins (NaN propagates)
-    if (std::isnan(val) && !std::isnan(current)) return true;
-    // Don't replace NaN with non-NaN
+    // The last NaN wins, whatever the tie break, as in Nx.BinaryBackend.
+    if (std::isnan(val)) return true;
     if (std::isnan(current)) return false;
-    // If val is also NaN, normal comparison (which will be false, so no update unless tie_break_high with NaN==NaN)
-    if (std::isnan(val)) return false;
 
     if (tie_break_high) {
       return val <= current;  // <= to prefer higher index on ties

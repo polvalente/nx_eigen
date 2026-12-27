@@ -203,7 +203,7 @@ jobs:
 
   test-macos:
     name: Test on macOS (ARM64)
-    runs-on: macos-14
+    runs-on: macos-26
     env:
       MIX_ENV: test
 
@@ -247,7 +247,7 @@ jobs:
 
   test-macos-x86:
     name: Test on macOS (x86_64)
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     env:
       MIX_ENV: test
 
@@ -255,9 +255,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Homebrew ships no Intel bottles, so building Erlang through it stalls the
+      # runner. Only FFTW still comes from Homebrew.
       - name: Install Erlang & Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27.2"
+          elixir-version: "1.18.1"
+
+      - name: Install system dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          brew install erlang elixir fftw pkg-config
+          brew install fftw pkg-config
           mix local.hex --force
           mix local.rebar --force
 
@@ -273,9 +283,9 @@ jobs:
           path: |
             deps
             _build
-          key: ${{ runner.os }}-x86-mix-${{ hashFiles('**/mix.lock') }}
+          key: ${{ runner.os }}-x86-otp-27.2-mix-${{ hashFiles('**/mix.lock') }}
           restore-keys: |
-            ${{ runner.os }}-x86-mix-
+            ${{ runner.os }}-x86-otp-27.2-mix-
 
       - name: Install dependencies
         run: mix deps.get

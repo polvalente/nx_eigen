@@ -199,6 +199,23 @@ defmodule NxEigen.LinAlgTest do
     end
   end
 
+  describe "eigh" do
+    test "3x3 example from the Nx docs" do
+      {eigenvals, eigenvecs} = Nx.LinAlg.eigh(Nx.tensor([[0, 1, 2], [1, 0, 2], [2, 2, 3]]))
+
+      assert_all_close(eigenvals, Nx.tensor([5.0, -1.0, -1.0]), ulps: 1)
+
+      expected =
+        Nx.tensor([
+          [0.40824828, 0.8944272, -0.18257418],
+          [0.40824828, 0.0, 0.91287094],
+          [0.81649655, -0.4472136, -0.36514837]
+        ])
+
+      assert_all_close(eigenvecs, expected, ulps: 1)
+    end
+  end
+
   describe "norm" do
     test "vector norms" do
       assert_all_close(Nx.LinAlg.norm(Nx.tensor([3, 4])), Nx.tensor(5.0))
