@@ -3172,8 +3172,8 @@ struct ConvOptions {
   std::vector<std::pair<int64_t, int64_t>> padding;
   std::vector<int64_t> input_dilation;
   std::vector<int64_t> kernel_dilation;
-  int64_t feature_group_size;
-  int64_t batch_group_size;
+  int64_t feature_group_size = 1;
+  int64_t batch_group_size = 1;
   std::vector<int64_t> input_permutation;
   std::vector<int64_t> kernel_permutation;
   std::vector<int64_t> output_permutation;
@@ -3421,7 +3421,8 @@ static ERL_NIF_TERM conv_nif(ErlNifEnv *env, int argc,
     int spatial_dims = rank - 2;
 
     // Calculate output spatial dimensions (in logical space)
-    std::vector<int64_t> logical_out_shape = {batch_size, out_channels};
+    std::vector<int64_t> logical_out_shape = {batch_size / opts.batch_group_size,
+                                              out_channels};
 
     for (int i = 0; i < spatial_dims; ++i) {
       int64_t in_size = logical_in_shape[i + 2];
@@ -3528,7 +3529,9 @@ static ERL_NIF_TERM conv_nif(ErlNifEnv *env, int argc,
                                         >::type>::type;
 
           // Calculate canonical output shape
-          std::vector<int64_t> canonical_out_shape = {batch_size_can,
+          const int64_t out_batch_size =
+              batch_size_can / opts.batch_group_size;
+          std::vector<int64_t> canonical_out_shape = {out_batch_size,
                                                       out_channels_can};
           for (int i = 0; i < spatial_dims; ++i) {
             canonical_out_shape.push_back(logical_out_shape[i + 2]);
@@ -3576,8 +3579,18 @@ static ERL_NIF_TERM conv_nif(ErlNifEnv *env, int argc,
 
           // Simplified convolution on canonical layout - no permutation logic
           // needed
-          for (int64_t b = 0; b < batch_size_can; ++b) {
+          // Output channels are split evenly among the groups. Each batch
+          // group reads its own slice of the batch and each feature group its
+          // own slice of the input channels.
+          for (int64_t b = 0; b < out_batch_size; ++b) {
             for (int64_t oc = 0; oc < out_channels_can; ++oc) {
+              const int64_t in_batch =
+                  oc / (out_channels_can / opts.batch_group_size) *
+                      out_batch_size +
+                  b;
+              const int64_t channel_offset =
+                  oc / (out_channels_can / opts.feature_group_size) *
+                  kernel_channels_can;
               // Iterate over output spatial dimensions
               std::function<void(int, std::vector<int64_t> &)>
                   iterate_out_spatial;
@@ -3637,7 +3650,8 @@ static ERL_NIF_TERM conv_nif(ErlNifEnv *env, int argc,
                         if (valid) {
                           // Compute input index
                           size_t in_idx =
-                              b * in_strides[0] + ic * in_strides[1];
+                              in_batch * in_strides[0] +
+                              (channel_offset + ic) * in_strides[1];
                           for (int i = 0; i < spatial_dims; ++i) {
                             in_idx += in_spatial[i] * in_strides[i + 2];
                           }
