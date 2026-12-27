@@ -124,7 +124,9 @@ defmodule NxEigen.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:nx, "~> 1.1"},
+      # Use GitHub Nx until a Hex release ships the conformance suite.
+      {:nx,
+       github: "elixir-nx/nx", ref: "3dbca459bbaf4b0a5186e2bc8e51f9091e73941c", sparse: "nx"},
       {:elixir_make, "~> 0.8", runtime: false},
       {:cc_precompiler, "~> 0.1", runtime: false},
       {:fine, "~> 0.1.0"},
