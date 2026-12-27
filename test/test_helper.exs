@@ -7,4 +7,8 @@ exclude = if System.get_env("NX_EIGEN_FFT_LIB") == "none", do: [], else: [fft_di
 # belongs to the pinned Nx ref.
 exclude = exclude ++ [test: :"doctest Nx.LinAlg.eigh/2 (16)"]
 
-ExUnit.start(exclude: exclude)
+# NxEigen is the default backend inside conformance tests only: a global default
+# would also capture the BinaryBackend references in NxEigen's own tests.
+conformance_exclude = NxEigen.Conformance.configure()
+
+ExUnit.start(exclude: exclude ++ conformance_exclude)

@@ -32,6 +32,8 @@ defmodule NxEigen.MixProject do
       app: :nx_eigen,
       version: @version,
       elixir: "~> 1.18",
+      elixirc_paths: elixirc_paths(Mix.env()),
+      test_paths: ["test", "deps/nx/nx/conformance"],
       start_permanent: Mix.env() == :prod,
       compilers: [:elixir_make] ++ Mix.compilers(),
       make_targets: ["all"],
@@ -72,6 +74,9 @@ defmodule NxEigen.MixProject do
       source_url: @source_url
     ]
   end
+
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_), do: ["lib"]
 
   defp make_env do
     fine_include =
