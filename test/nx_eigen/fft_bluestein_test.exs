@@ -1,6 +1,7 @@
 defmodule NxEigen.FFTBluesteinTest do
   # Every check of the excluded "Nx.fft/2 Bluestein clause" conformance test. The
-  # bounds are the largest errors measured on the FFTW and Eigen FFT builds.
+  # bounds are the largest errors measured on the FFTW and Eigen FFT builds. FFTW
+  # on x86_64 Linux has the largest zero bin error.
   use ExUnit.Case, async: true
 
   import Nx.Testing
@@ -32,12 +33,27 @@ defmodule NxEigen.FFTBluesteinTest do
         Nx.tensor([0, 0, 0, 0], type: :c64)
       )
 
-    zeros = Nx.broadcast(0, spectrum)
-    assert_all_close(Nx.real(zeros_check), zeros, atol: 2.84e-5, rtol: 0.0)
-    assert_all_close(Nx.imag(zeros_check), zeros, atol: 2.84e-5, rtol: 0.0)
-
     round_trip = Nx.ifft(spectrum)
-    assert_all_close(input, Nx.real(round_trip), atol: 1.1921e-7, rtol: 0.0)
-    assert_all_close(zeros, Nx.imag(round_trip), atol: 1.1921e-7, rtol: 0.0)
+
+    # Measured together so that one failing run reports every error.
+    max_abs = fn tensor -> tensor |> Nx.abs() |> Nx.reduce_max() |> Nx.to_number() end
+
+    errors = [
+      zero_bins_real: max_abs.(Nx.real(zeros_check)),
+      zero_bins_imag: max_abs.(Nx.imag(zeros_check)),
+      round_trip_real: max_abs.(Nx.subtract(Nx.real(round_trip), input)),
+      round_trip_imag: max_abs.(Nx.imag(round_trip))
+    ]
+
+    bounds = [
+      zero_bins_real: 3.0518e-5,
+      zero_bins_imag: 3.0518e-5,
+      round_trip_real: 1.1921e-7,
+      round_trip_imag: 1.1921e-7
+    ]
+
+    assert Enum.all?(errors, fn {name, error} -> error <= bounds[name] end), inspect(errors)
+    assert Nx.shape(zeros_check) == {2400}
+    assert Nx.shape(round_trip) == {2400}
   end
 end

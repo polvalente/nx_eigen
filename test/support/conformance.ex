@@ -84,13 +84,63 @@ defmodule NxEigen.Conformance do
     {"Nx.fft/2", "Bluestein clause"}
   ]
 
+  # On Linux, glibc rounds the last bit differently from the macOS libm the
+  # reference values come from, on both x86_64 and aarch64.
+  @linux_one_ulp [
+    {"Nx.acos/1", "named tensor"},
+    {"Nx.acosh/1", "compiled"},
+    {"Nx.asin/1", "named tensor"},
+    {"Nx.atan/1", "named tensor"},
+    {"Nx.atanh/1", "named tensor"},
+    {"Nx.cbrt/1", "named tensor"},
+    {"Nx.erf/1", "named tensor"},
+    {"Nx.erf/1", "scalar"},
+    {"Nx.erfc/1", "named tensor"},
+    {"Nx.erfc/1", "scalar"},
+    {"Nx.expm1/1", "NaN and infinity"},
+    {"Nx.expm1/1", "compiled"},
+    {"Nx.expm1/1", "keeps axis names"},
+    {"Nx.expm1/1", "promotes integers to floats"},
+    {"Nx.expm1/1", "real values"},
+    {"Nx.expm1/1", "vectorized input"},
+    {"Nx.log1p/1", "double precision"},
+    {"Nx.sinh/1", "named tensor"},
+    {"Nx.tan/1", "named tensor"},
+    {"Nx.tan/1", "scalar"}
+  ]
+
+  # Eigen's vectorized f64 log on x86_64 differs from libm in the last bit, on
+  # both Linux and macOS.
+  @x86_64_one_ulp [
+    {"Nx.log/1", "near zero or one"}
+  ]
+
+  # Apple's x86_64 libm rounds atanh differently from its arm64 one.
+  @macos_x86_64_one_ulp [
+    {"Nx.atanh/1", "named tensor"},
+    {"Nx.atanh/1", "scalar"}
+  ]
+
   def configure do
+    platform_one_ulp =
+      case {:os.type(), x86_64?()} do
+        {{:unix, :linux}, true} -> @linux_one_ulp ++ @x86_64_one_ulp
+        {{:unix, :linux}, false} -> @linux_one_ulp
+        {{:unix, :darwin}, true} -> @x86_64_one_ulp ++ @macos_x86_64_one_ulp
+        _ -> []
+      end
+
     tolerances =
-      for {tests, ulps} <- [{@one_ulp, 1}, {@two_ulps, 2}], {describe, test} <- tests do
+      for {tests, ulps} <- [{@one_ulp ++ platform_one_ulp, 1}, {@two_ulps, 2}],
+          {describe, test} <- tests do
         {describe, test, ulps: ulps}
       end
 
     Nx.Testing.conformance(tolerances, backend: NxEigen.Backend)
     Nx.Testing.conformance_exclude(@unsupported_dtypes ++ @unreachable_precision)
+  end
+
+  defp x86_64? do
+    :system_architecture |> :erlang.system_info() |> List.starts_with?(~c"x86_64")
   end
 end

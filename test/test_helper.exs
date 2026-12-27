@@ -7,6 +7,13 @@ exclude = if System.get_env("NX_EIGEN_FFT_LIB") == "none", do: [], else: [fft_di
 # belongs to the pinned Nx ref.
 exclude = exclude ++ [test: :"doctest Nx.LinAlg.eigh/2 (16)"]
 
+# glibc's cbrt differs in the last printed digit. The conformance test
+# "Nx.cbrt/1 named tensor" checks the same values at 1 ulp.
+exclude =
+  if :os.type() == {:unix, :linux},
+    do: exclude ++ [test: :"doctest Nx.cbrt/1 (368)"],
+    else: exclude
+
 # NxEigen is the default backend inside conformance tests only: a global default
 # would also capture the BinaryBackend references in NxEigen's own tests.
 conformance_exclude = NxEigen.Conformance.configure()
