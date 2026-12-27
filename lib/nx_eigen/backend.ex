@@ -308,11 +308,13 @@ defmodule NxEigen.Backend do
     lower = Keyword.get(opts, :lower, true)
     left_side = Keyword.get(opts, :left_side, true)
 
-    transform_a =
+    # Conjugation keeps the triangle, so :conjugate is a plain solve on conj(a).
+    {a, transform_a} =
       case Keyword.get(opts, :transform_a, :none) do
-        :none -> 0
-        :transpose -> 1
-        :adjoint -> 2
+        :none -> {a, 0}
+        :transpose -> {a, 1}
+        :adjoint -> {a, 2}
+        :conjugate -> {maybe_conjugate(a), 0}
       end
 
     # Reshape B if it is a vector to make it compatible with C++ NIF (which expects matrix)
@@ -429,6 +431,10 @@ defmodule NxEigen.Backend do
       out = Nx.template(tensor.shape, type)
       as_type(out, tensor)
     end
+  end
+
+  defp maybe_conjugate(tensor) do
+    if Nx.Type.complex?(tensor.type), do: conjugate(tensor, tensor), else: tensor
   end
 
   defp ensure_backend(%Nx.Tensor{data: %__MODULE__{}} = tensor), do: tensor
