@@ -263,7 +263,7 @@ Add `nx_eigen` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:nx, "~> 1.0"},
+    {:nx, "~> 1.1"},
     {:nx_eigen, "~> 0.2.0"}
   ]
 end
@@ -413,7 +413,7 @@ so `mix firmware` downloads the right one for the target.
 ```elixir
 def deps do
   [
-    {:nx, "~> 1.0"},
+    {:nx, "~> 1.1"},
     {:nx_eigen, "~> 0.2.0"}
   ]
 end
