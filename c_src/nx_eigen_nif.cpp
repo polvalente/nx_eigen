@@ -1103,6 +1103,31 @@ is_infinity_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor) {
 }
 FINE_NIF(is_infinity_nif, 0);
 
+// Clip - clamp values between min and max
+static fine::ResourcePtr<EigenTensor>
+clip_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor, double min_val,
+         double max_val) {
+  auto result = fine::make_resource<EigenTensor>();
+  result->shape = tensor->shape;
+  std::visit(
+      [&](auto &mat) {
+        using T = typename std::decay_t<decltype(mat)>;
+        using Scalar = typename T::Scalar;
+        auto &res_mat = result->data().emplace<T>();
+        if constexpr (!Eigen::NumTraits<Scalar>::IsComplex) {
+          Scalar min_s = static_cast<Scalar>(min_val);
+          Scalar max_s = static_cast<Scalar>(max_val);
+          res_mat.resize(mat.size());
+          res_mat = mat.cwiseMax(min_s).cwiseMin(max_s);
+        } else {
+          throw std::runtime_error("Clip not supported for complex types");
+        }
+      },
+      tensor->data());
+  return result;
+}
+FINE_NIF(clip_nif, 0);
+
 // Reverse - reverse tensor along specified axes
 fine::ResourcePtr<EigenTensor>
 reverse_nif(ErlNifEnv *env, fine::ResourcePtr<EigenTensor> tensor,
